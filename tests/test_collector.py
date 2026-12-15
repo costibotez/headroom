@@ -8,6 +8,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "collector/headroom.py"
@@ -119,6 +120,22 @@ class CommandTests(unittest.TestCase):
     def test_status_line_survives_bad_input(self):
         result = self.run_command("statusline", text="not json")
         self.assertEqual(result.returncode, 0)
+
+    def test_show_explains_missing_claude_numbers(self):
+        self.assertIn("has not contacted Headroom", self.run_command("show").stdout)
+        self.run_command("statusline", text='{"session_id": "a"}')
+        self.assertIn("without limits", self.run_command("show").stdout)
+        self.run_command("statusline", text=json.dumps(claude(42, 29)))
+        self.assertIn("session 58% left", self.run_command("show").stdout)
+
+    def test_codex_is_found_inside_the_chatgpt_app(self):
+        binary = self.root / "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("")
+        binary.chmod(0o755)
+        with mock.patch.object(headroom, "HOME", self.root), \
+                mock.patch.object(headroom.shutil, "which", return_value=None):
+            self.assertEqual(headroom.find_codex(), str(binary))
 
     def test_published_file_has_no_session_identifiers(self):
         self.run_command("statusline", text=json.dumps(claude(42, 29, "private-session")))

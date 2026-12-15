@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 LABEL = "uk.co.nomad-developer.headroom"
 POLL_SECONDS = 300
 CODEX_TIMEOUT = 30
@@ -148,7 +148,9 @@ def command_statusline(_args):
     try:
         payload = json.loads(raw)
         with locked_state() as state:
-            if apply_claude(state, payload, int(time.time())):
+            now = int(time.time())
+            state["statusLine"] = {"at": now, "hadLimits": bool(payload.get("rate_limits"))}
+            if apply_claude(state, payload, now):
                 publish(state)
             line = describe(state.get("claude"))
     except Exception as error:  # The status line must never break Claude Code.
@@ -185,8 +187,11 @@ def find_codex():
         "/opt/homebrew/bin/codex",
         "/usr/local/bin/codex",
         str(HOME / ".local/bin/codex"),
-        "/Applications/ChatGPT.app/Contents/Resources/codex",
-        "/Applications/Codex.app/Contents/Resources/codex",
+    ] + [
+        str(folder / app / "Contents/Resources" / inside)
+        for folder in (Path("/Applications"), HOME / "Applications")
+        for app in ("ChatGPT.app", "Codex.app")
+        for inside in ("codex-cli/bin/codex", "codex")
     ] + sorted(glob.glob(str(HOME / ".nvm/versions/node/*/bin/codex")), reverse=True)
     return next((path for path in candidates if os.access(path, os.X_OK)), None)
 
@@ -378,6 +383,17 @@ def command_uninstall(_args):
     return 0
 
 
+def claude_hint(state):
+    """Explain why there are no Claude numbers."""
+    call = state.get("statusLine")
+    if not call:
+        return "Claude Code has not contacted Headroom yet. Run claude in a terminal"
+    when = time.strftime("%H:%M", time.localtime(call["at"]))
+    if not call["hadLimits"]:
+        return "Claude Code contacted Headroom at %s without limits. Send it a message" % when
+    return None
+
+
 def command_show(_args):
     state = read_json(DATA / "state.json", {})
     for key, name in (("claude", "Claude"), ("openai", "OpenAI")):
@@ -392,6 +408,8 @@ def command_show(_args):
             print("  resets available: %d" % provider["resets"]["count"])
         if provider.get("error"):
             print("  last problem: %s" % provider["error"])
+        if key == "claude" and not describe(provider) and claude_hint(state):
+            print("  " + claude_hint(state))
     return 0
 
 

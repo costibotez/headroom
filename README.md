@@ -13,7 +13,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/iOS-15.5%2B-1c1c1e?logo=apple&logoColor=white" alt="iOS 15.5 or later" />
   <img src="https://img.shields.io/badge/Python-3.9%2B-3776ab?logo=python&logoColor=white" alt="Python 3.9 or later" />
-  <img src="https://img.shields.io/badge/Version-1.0.0-d97706" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/Version-1.0.1-d97706" alt="Version 1.0.1" />
   <img src="https://img.shields.io/badge/License-GPL--2.0--or--later-0f766e" alt="License GPL-2.0-or-later" />
 </p>
 
