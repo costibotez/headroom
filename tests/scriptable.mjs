@@ -51,7 +51,7 @@ export function texts(node) {
 }
 
 export function newPhone() {
-  return { pending: new Map(), delivered: [], files: {} }
+  return { pending: new Map(), delivered: [], files: {}, log: [] }
 }
 
 function notificationClass(phone) {
@@ -80,12 +80,12 @@ export async function runWidget(data, { family = "medium", parameter = null, pho
       iCloud: () => files,
       local: () => ({
         joinPath: files.joinPath, documentsDirectory: () => "",
-        readString: (path) => phone.files[path],
+        readString: (path) => phone.files[path] ?? null, // Scriptable returns null for a missing file.
         writeString: (path, text) => { phone.files[path] = text },
       }),
     },
     Notification: notificationClass(phone),
-    console: { error() {} },
+    console: { log: (text) => { phone.log.push(text) } },
     Device: { screenSize: () => new Size(393, 852) },
     config: { widgetFamily: family, runsInWidget: true },
     args: { widgetParameter: parameter },

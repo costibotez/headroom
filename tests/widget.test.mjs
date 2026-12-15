@@ -70,6 +70,7 @@ test("a low limit alerts once and schedules the refill", async () => {
   await runWidget(data, { phone })
   assert.deepEqual(phone.delivered.map((item) => item.title), ["Claude session: 9% left"])
   assert.deepEqual([...phone.pending.keys()], ["headroom-claude-session-full"])
+  assert.deepEqual(phone.log, [])
 })
 
 test("using a reset cancels the refill alert", async () => {

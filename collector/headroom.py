@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 LABEL = "uk.co.nomad-developer.headroom"
 POLL_SECONDS = 300
 CODEX_TIMEOUT = 30

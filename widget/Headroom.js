@@ -244,12 +244,13 @@ function planAlerts(data) {
 async function updateAlerts(data) {
   const files = FileManager.local()
   const path = files.joinPath(files.documentsDirectory(), SENT_FILE)
-  let sent = []
+  let sent = null
   try {
     sent = JSON.parse(files.readString(path))
   } catch (error) {
-    sent = []
+    sent = null
   }
+  if (!Array.isArray(sent)) sent = [] // The file does not exist on the first run.
 
   const alerts = planAlerts(data)
   const dated = alerts.filter((alert) => alert.date).map((alert) => alert.id)
@@ -322,7 +323,7 @@ if (data) {
   try {
     await updateAlerts(data)
   } catch (error) {
-    console.error(`Headroom alerts: ${error}`) // The widget matters more than its alerts.
+    console.log(`Headroom alerts: ${error}`) // The widget matters more than its alerts.
   }
 }
 const widget = buildWidget(data, config.widgetFamily || "medium", args.widgetParameter)
