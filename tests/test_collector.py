@@ -1,0 +1,144 @@
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "collector/headroom.py"
+spec = importlib.util.spec_from_file_location("headroom", SCRIPT)
+headroom = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(headroom)
+
+FAKE_CODEX = """\
+#!%s
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if message["method"] == "initialize":
+        print(json.dumps({"method": "noise", "params": {}}), flush=True)
+        print(json.dumps({"id": 1, "result": {}}), flush=True)
+    elif message["method"] == "account/rateLimits/read":
+        print(json.dumps({"id": 2, %s}), flush=True)
+"""
+
+
+def claude(session, week, identifier="a", reset=1000):
+    return {"session_id": identifier, "rate_limits": {
+        "five_hour": {"used_percentage": session, "resets_at": reset},
+        "seven_day": {"used_percentage": week, "resets_at": 9000}}}
+
+
+def window(used, minutes):
+    return {"usedPercent": used, "windowDurationMins": minutes, "resetsAt": 5000}
+
+
+class ClaudeTests(unittest.TestCase):
+    def test_idle_session_does_not_overwrite_newer_numbers(self):
+        state = {}
+        self.assertTrue(headroom.apply_claude(state, claude(10, 5, "idle"), 1))
+        self.assertTrue(headroom.apply_claude(state, claude(40, 9, "busy"), 2))
+        self.assertFalse(headroom.apply_claude(state, claude(10, 5, "idle"), 3))
+        self.assertEqual(state["claude"]["session"]["usedPercent"], 40)
+        self.assertEqual(state["claude"]["updatedAt"], 2)
+
+    def test_used_reset_can_lower_the_numbers(self):
+        state = {}
+        headroom.apply_claude(state, claude(90, 80), 1)
+        headroom.apply_claude(state, claude(1, 0), 2)
+        self.assertEqual(state["claude"]["week"]["usedPercent"], 0)
+
+    def test_missing_limits_keep_the_last_numbers(self):
+        state = {}
+        headroom.apply_claude(state, claude(40, 9), 1)
+        self.assertFalse(headroom.apply_claude(state, {"session_id": "a"}, 2))
+        self.assertEqual(state["claude"]["session"]["usedPercent"], 40)
+
+
+class CodexTests(unittest.TestCase):
+    def test_both_windows_and_resets(self):
+        result = headroom.parse_codex({
+            "rateLimits": {"primary": window(99, 300)},
+            "rateLimitsByLimitId": {"codex": {
+                "primary": window(17, 300), "secondary": window(62, 10080)}},
+            "rateLimitResetCredits": {"availableCount": 2, "credits": [
+                {"status": "available", "expiresAt": 900},
+                {"status": "available", "expiresAt": 800},
+                {"status": "redeemed", "expiresAt": 100}]},
+        }, 7)
+        self.assertEqual(result["session"]["usedPercent"], 17)
+        self.assertEqual(result["week"]["usedPercent"], 62)
+        self.assertEqual(result["resets"], {"count": 2, "expiresAt": 800})
+
+    def test_weekly_only_plan(self):
+        result = headroom.parse_codex({"rateLimits": {"primary": window(30, 10080)}}, 7)
+        self.assertIsNone(result["session"])
+        self.assertEqual(result["week"]["usedPercent"], 30)
+        self.assertIsNone(result["resets"])
+
+
+class CommandTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+        (self.root / "icloud").mkdir()
+        self.environment = dict(
+            os.environ, HEADROOM_HOME=str(self.root / "data"),
+            HEADROOM_SCRIPTABLE=str(self.root / "icloud"),
+            HEADROOM_CLAUDE_SETTINGS=str(self.root / "settings.json"))
+
+    def run_command(self, *arguments, text=""):
+        return subprocess.run([sys.executable, str(SCRIPT)] + list(arguments), input=text,
+                              capture_output=True, text=True, env=self.environment)
+
+    def published(self):
+        return json.loads((self.root / "icloud/headroom.json").read_text())
+
+    def fake_codex(self, answer):
+        path = self.root / "codex"
+        path.write_text(FAKE_CODEX % (sys.executable, answer))
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        (self.root / "data").mkdir(exist_ok=True)
+        (self.root / "data/config.json").write_text(json.dumps({"codex": str(path)}))
+
+    def test_status_line_publishes_and_keeps_the_original(self):
+        (self.root / "data").mkdir()
+        (self.root / "data/config.json").write_text(json.dumps(
+            {"originalStatusLine": {"type": "command", "command": "cat | wc -c | tr -d ' '"}}))
+        text = json.dumps(claude(42, 29))
+        result = self.run_command("statusline", text=text)
+        self.assertEqual(result.stdout.strip(), str(len(text)))
+        self.assertEqual(self.published()["claude"]["session"]["usedPercent"], 42)
+
+    def test_status_line_survives_bad_input(self):
+        result = self.run_command("statusline", text="not json")
+        self.assertEqual(result.returncode, 0)
+
+    def test_published_file_has_no_session_identifiers(self):
+        self.run_command("statusline", text=json.dumps(claude(42, 29, "private-session")))
+        self.assertNotIn("private-session", (self.root / "icloud/headroom.json").read_text())
+
+    def test_poll_success_then_failure_keeps_numbers(self):
+        self.fake_codex('"result": {"rateLimits": {"primary": '
+                        '{"usedPercent": 17, "windowDurationMins": 300, "resetsAt": 5000}}}')
+        self.assertEqual(self.run_command("poll").returncode, 0)
+        self.fake_codex('"error": {"message": "sign in again"}')
+        self.assertEqual(self.run_command("poll").returncode, 1)
+        openai = self.published()["openai"]
+        self.assertEqual(openai["session"]["usedPercent"], 17)
+        self.assertEqual(openai["error"], "sign in again")
+
+    def test_claude_resets(self):
+        self.run_command("statusline", text=json.dumps(claude(42, 29)))
+        self.run_command("claude-resets", "1", "--expires", "2030-01-31")
+        self.assertEqual(self.published()["claude"]["resets"]["count"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
