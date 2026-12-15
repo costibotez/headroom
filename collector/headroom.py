@@ -24,7 +24,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 LABEL = "uk.co.nomad-developer.headroom"
 POLL_SECONDS = 300
 CODEX_TIMEOUT = 30
@@ -263,7 +263,11 @@ def parse_codex(result, now):
         minutes = window.get("windowDurationMins")
         name = fallback if minutes is None else (
             "session" if minutes <= SESSION_MAX_MINUTES else "week")
-        openai[name] = {"usedPercent": window["usedPercent"], "resetsAt": window.get("resetsAt")}
+        reset = window.get("resetsAt")
+        # An unused window has not started: its reset time moves along with the clock.
+        if reset and minutes and window["usedPercent"] == 0 and reset >= now + minutes * 60 - 120:
+            reset = None
+        openai[name] = {"usedPercent": window["usedPercent"], "resetsAt": reset}
 
     summary = result.get("rateLimitResetCredits")
     if summary:

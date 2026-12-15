@@ -76,6 +76,14 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(result["week"]["usedPercent"], 62)
         self.assertEqual(result["resets"], {"count": 2, "expiresAt": 800})
 
+    def test_unused_window_has_no_reset_time(self):
+        unused = {"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 100000 + 300 * 60}
+        fixed = {"usedPercent": 0, "windowDurationMins": 10080, "resetsAt": 200000}
+        result = headroom.parse_codex(
+            {"rateLimits": {"primary": unused, "secondary": fixed}}, 100000)
+        self.assertIsNone(result["session"]["resetsAt"])
+        self.assertEqual(result["week"]["resetsAt"], 200000)
+
     def test_weekly_only_plan(self):
         result = headroom.parse_codex({"rateLimits": {"primary": window(30, 10080)}}, 7)
         self.assertIsNone(result["session"])

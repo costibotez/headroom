@@ -108,13 +108,15 @@ function addMeter(parent, title, window, width) {
   track.size = new Size(width, 6)
   track.backgroundColor = COLORS.track
   track.cornerRadius = 3
-  if (reading && reading.left > 0) {
+  const filled = reading && reading.left > 0 ? Math.max(6, (width * reading.left) / 100) : 0
+  if (filled > 0) {
     const fill = track.addStack()
-    fill.size = new Size(Math.max(6, (width * reading.left) / 100), 6)
+    fill.size = new Size(filled, 6)
     fill.backgroundColor = levelColor(reading.left)
     fill.cornerRadius = 3
   }
-  track.addSpacer()
+  // An exact length, because a flexible spacer keeps a gap at the end of a full bar.
+  if (filled < width) track.addSpacer(width - filled)
   parent.addSpacer(3)
   label(parent, reading ? reading.note : " ", Font.systemFont(10), COLORS.muted)
 }
