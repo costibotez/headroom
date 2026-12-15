@@ -35,7 +35,7 @@ function html(node, scheme) {
   if ("text" in node) {
     const { size = 16, weight = 400 } = node.font || {}
     const clamp = node.lineLimit === 1 ? "white-space:nowrap" : ""
-    return `<span style="font:${weight} ${size}px/1.2 Inter;color:${color(node.textColor)};${clamp}">${node.text}</span>`
+    return `<span data-scale="${node.minimumScaleFactor || 1}" style="font:${weight} ${size}px/1.2 Inter;color:${color(node.textColor)};${clamp}">${node.text}</span>`
   }
   const style = [`display:flex;box-sizing:border-box;flex-shrink:0;flex-direction:${node.direction};align-items:${node.align}`]
   if (node.size?.width) style.push(`width:${node.size.width}px`)
@@ -50,7 +50,24 @@ export function texts(node) {
   return (node.children || []).flatMap(texts)
 }
 
-export async function runWidget(data, { family = "medium", parameter = null } = {}) {
+export function newPhone() {
+  return { pending: new Map(), delivered: [], files: {} }
+}
+
+function notificationClass(phone) {
+  return class {
+    setTriggerDate(date) { this.date = date }
+    async schedule() {
+      if (phone.denied) throw new Error("not allowed")
+      if (this.date) phone.pending.set(this.identifier, this)
+      else phone.delivered.push(this)
+    }
+    static async allPending() { return [...phone.pending.values()] }
+    static async removePending(ids) { ids.forEach((id) => phone.pending.delete(id)) }
+  }
+}
+
+export async function runWidget(data, { family = "medium", parameter = null, phone = newPhone() } = {}) {
   let widget = null
   const files = {
     joinPath: (a, b) => `${a}/${b}`, documentsDirectory: () => "",
@@ -59,7 +76,16 @@ export async function runWidget(data, { family = "medium", parameter = null } = 
   }
   const scope = {
     Color, Size, Font, ListWidget,
-    FileManager: { iCloud: () => files },
+    FileManager: {
+      iCloud: () => files,
+      local: () => ({
+        joinPath: files.joinPath, documentsDirectory: () => "",
+        readString: (path) => phone.files[path],
+        writeString: (path, text) => { phone.files[path] = text },
+      }),
+    },
+    Notification: notificationClass(phone),
+    console: { error() {} },
     Device: { screenSize: () => new Size(393, 852) },
     config: { widgetFamily: family, runsInWidget: true },
     args: { widgetParameter: parameter },

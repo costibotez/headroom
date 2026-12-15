@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { runWidget, texts } from "./scriptable.mjs"
+import { newPhone, runWidget, texts } from "./scriptable.mjs"
 
 const now = Math.floor(Date.now() / 1000)
 const provider = (session, week, resets = null) => ({
@@ -44,4 +44,52 @@ test("Lock Screen size renders", async () => {
     { family: "accessoryRectangular" })
   assert.ok(shown.includes("Claude 58% left"))
   assert.ok(shown.includes("OpenAI: no numbers"))
+})
+
+test("pace warning replaces the reset note", async () => {
+  const data = { claude: provider([60, now + 9000], [80, now + 4 * 86400]) }
+  data.claude.week.runsOutAt = now + 2 * 86400
+  const shown = await read(data, { family: "small" })
+  assert.ok(shown.some((text) => /^Empty .+, resets .+/.test(text)), shown.join())
+})
+
+test("reset expiry is shown", async () => {
+  const expiresAt = Math.floor(new Date(new Date().getFullYear() + 1, 11, 24, 12) / 1000)
+  const one = await read({ claude: provider([1, now + 60], null, { count: 1, expiresAt }) }, { family: "small" })
+  const two = await read({ claude: provider([1, now + 60], null, { count: 2, expiresAt }) }, { family: "small" })
+  assert.ok(one.includes("1 reset, expires 24 December"))
+  assert.ok(two.includes("2 resets, 1 ends 24 December"))
+})
+
+test("a low limit alerts once and schedules the refill", async () => {
+  const phone = newPhone()
+  const data = { claude: provider([91, now + 7200], [10, now + 86400]) }
+  await runWidget(data, { phone })
+  data.claude.session.usedPercent = 95
+  data.claude.session.resetsAt += 1
+  await runWidget(data, { phone })
+  assert.deepEqual(phone.delivered.map((item) => item.title), ["Claude session: 9% left"])
+  assert.deepEqual([...phone.pending.keys()], ["headroom-claude-session-full"])
+})
+
+test("using a reset cancels the refill alert", async () => {
+  const phone = newPhone()
+  await runWidget({ claude: provider([91, now + 7200], null) }, { phone })
+  await runWidget({ claude: provider([0, now + 7200], null) }, { phone })
+  assert.equal(phone.pending.size, 0)
+})
+
+test("expiring resets are announced a day ahead", async () => {
+  const phone = newPhone()
+  const expiresAt = now + 5 * 86400
+  await runWidget({ openai: provider([1, now + 60], null, { count: 1, expiresAt }) }, { phone })
+  assert.equal(phone.pending.get("headroom-openai-expiry").date.getTime() / 1000, expiresAt - 86400)
+  await runWidget({ openai: provider([1, now + 60], null, { count: 0, expiresAt: null }) }, { phone })
+  assert.equal(phone.pending.size, 0)
+})
+
+test("the widget renders when notifications are not allowed", async () => {
+  const phone = Object.assign(newPhone(), { denied: true })
+  const shown = await read({ claude: provider([91, now + 7200], null) }, { phone })
+  assert.ok(shown.includes("9% left"))
 })

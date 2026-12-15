@@ -91,6 +91,43 @@ class CodexTests(unittest.TestCase):
         self.assertIsNone(result["resets"])
 
 
+class PaceTests(unittest.TestCase):
+    DAY = 86400
+
+    def pace(self, state, used, now, reset=7 * 86400):
+        window = {"usedPercent": used, "resetsAt": reset}
+        return headroom.with_pace(state, "claude", "week", window, now)["runsOutAt"]
+
+    def test_fast_pace_runs_out_before_the_reset(self):
+        self.assertEqual(self.pace({}, 50, 2 * self.DAY), 4 * self.DAY)
+
+    def test_slow_pace_lasts(self):
+        self.assertIsNone(self.pace({}, 20, 2 * self.DAY))
+
+    def test_no_estimate_from_too_little_time_or_usage(self):
+        self.assertIsNone(self.pace({}, 30, 3600))
+        self.assertIsNone(self.pace({}, 4, self.DAY))
+        self.assertIsNone(self.pace({}, 100, self.DAY))
+
+    def test_used_reset_starts_a_new_measurement(self):
+        state = {}
+        self.pace(state, 90, 2 * self.DAY)
+        self.assertIsNone(self.pace(state, 0, 2 * self.DAY + 60))
+        self.assertIsNone(self.pace(state, 10, 4 * self.DAY))
+        self.assertIsNotNone(self.pace(state, 70, 5 * self.DAY))
+
+    def test_new_window_forgets_the_old_one(self):
+        state = {}
+        self.pace(state, 90, 6 * self.DAY)
+        self.assertIsNone(self.pace(state, 10, 8 * self.DAY, reset=14 * self.DAY))
+
+    def test_repeated_claude_reading_is_still_recognised(self):
+        state = {}
+        headroom.apply_claude(state, claude(40, 9, reset=20000), 10000)
+        self.assertFalse(headroom.apply_claude(state, claude(40, 9, reset=20000), 10060))
+        self.assertIn("runsOutAt", state["claude"]["session"])
+
+
 class CommandTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

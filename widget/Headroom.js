@@ -3,6 +3,9 @@
 // Widget parameter for the small size: "claude" (default) or "openai".
 
 const DATA_FILE = "headroom.json"
+const SENT_FILE = "headroom-sent.json"
+const LOW = 20
+const DAY = 86400
 const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
   "September", "October", "November", "December"]
@@ -60,14 +63,27 @@ function age(seconds) {
   return daysAway(date) === 0 ? clock(date) : `${date.getDate()} ${MONTHS[date.getMonth()]}`
 }
 
+function runsOut(window) {
+  const out = new Date(window.runsOutAt * 1000)
+  const reset = new Date(window.resetsAt * 1000)
+  const name = (date) => ["today", "tomorrow"][daysAway(date)] || DAYS[date.getDay()]
+  if (daysAway(out) !== daysAway(reset)) return `Empty ${name(out)}, resets ${name(reset)}`
+  const day = daysAway(out) === 0 ? "" : `${name(out)} `
+  return `Empty ${day}${clock(out)}, resets ${clock(reset)}`
+}
+
 // A window whose reset time has passed is full again, until a newer reading arrives.
 function readWindow(window) {
   if (!window) return null
   if (window.resetsAt && window.resetsAt * 1000 <= now.getTime()) {
     return { left: 100, note: "Reset since last update" }
   }
+  const left = Math.round(Math.min(100, Math.max(0, 100 - window.usedPercent)))
+  if (window.resetsAt && window.runsOutAt && window.runsOutAt * 1000 > now.getTime()) {
+    return { left, note: runsOut(window), warning: true }
+  }
   return {
-    left: Math.round(Math.min(100, Math.max(0, 100 - window.usedPercent))),
+    left,
     note: window.resetsAt ? `Resets ${moment(window.resetsAt)}` : "Not started",
   }
 }
@@ -76,11 +92,15 @@ function resetsText(provider, resets) {
   if (!resets) return provider.unknownResets
   if (resets.expiresAt && resets.expiresAt * 1000 <= now.getTime()) return provider.unknownResets
   if (resets.count === 0) return "No resets available"
-  return `${resets.count} ${resets.count === 1 ? "reset" : "resets"} available`
+  const several = resets.count > 1
+  if (!resets.expiresAt) return `${resets.count} ${several ? "resets" : "reset"} available`
+  const expiry = new Date(resets.expiresAt * 1000)
+  const date = `${expiry.getDate()} ${MONTHS[expiry.getMonth()]}`
+  return several ? `${resets.count} resets, 1 ends ${date}` : `1 reset, expires ${date}`
 }
 
 function levelColor(left) {
-  if (left < 20) return COLORS.critical
+  if (left < LOW) return COLORS.critical
   return left < 50 ? COLORS.low : COLORS.good
 }
 
@@ -118,7 +138,8 @@ function addMeter(parent, title, window, width) {
   // An exact length, because a flexible spacer keeps a gap at the end of a full bar.
   if (filled < width) track.addSpacer(width - filled)
   parent.addSpacer(3)
-  label(parent, reading ? reading.note : " ", Font.systemFont(10), COLORS.muted)
+  label(parent, reading ? reading.note : " ", Font.systemFont(10),
+    reading && reading.warning ? COLORS.low : COLORS.muted)
 }
 
 function addProvider(parent, key, data, width) {
@@ -180,6 +201,79 @@ function addLockScreen(widget, data) {
   }
 }
 
+// Alerts with a date are scheduled in advance, so iOS delivers them even when the Mac is off.
+// Alerts without one are sent once and remembered in a file on this iPhone.
+function planAlerts(data) {
+  const alerts = []
+  for (const [key, provider] of Object.entries(PROVIDERS)) {
+    const current = data[key]
+    if (!current) continue
+    for (const [name, label] of [["session", "session"], ["week", "weekly limit"]]) {
+      const window = current[name]
+      const reading = readWindow(window)
+      if (!reading || !window.resetsAt || reading.left >= LOW) continue
+      const id = `headroom-${key}-${name}`
+      alerts.push({
+        id: `${id}-low`, once: window.resetsAt, url: provider.url,
+        title: `${provider.name} ${label}: ${reading.left}% left`, body: reading.note,
+      })
+      alerts.push({
+        id: `${id}-full`, date: window.resetsAt, url: provider.url,
+        title: `${provider.name} ${label} is full again`, body: "You have 100% left.",
+      })
+    }
+    const resets = current.resets
+    if (resets && resets.count > 0 && resets.expiresAt * 1000 > now.getTime()) {
+      const id = `headroom-${key}-expiry`
+      const alert = {
+        id, url: provider.url, title: `A ${provider.name} reset is about to expire`,
+        body: `It expires ${moment(resets.expiresAt)}.`,
+      }
+      const reminder = resets.expiresAt - DAY
+      if (reminder * 1000 > now.getTime()) {
+        const expiry = new Date(resets.expiresAt * 1000)
+        alerts.push({ ...alert, date: reminder, body: `It expires tomorrow at ${clock(expiry)}.` })
+      } else {
+        alerts.push({ ...alert, once: resets.expiresAt })
+      }
+    }
+  }
+  return alerts
+}
+
+async function updateAlerts(data) {
+  const files = FileManager.local()
+  const path = files.joinPath(files.documentsDirectory(), SENT_FILE)
+  let sent = []
+  try {
+    sent = JSON.parse(files.readString(path))
+  } catch (error) {
+    sent = []
+  }
+
+  const alerts = planAlerts(data)
+  const dated = alerts.filter((alert) => alert.date).map((alert) => alert.id)
+  const pending = await Notification.allPending()
+  const outdated = pending.map((item) => item.identifier)
+    .filter((id) => id.startsWith("headroom-") && !dated.includes(id))
+  if (outdated.length > 0) await Notification.removePending(outdated)
+
+  for (const alert of alerts) {
+    // The same window can report a reset time that differs by a few seconds.
+    const known = (entry) => entry.id === alert.id && Math.abs(entry.at - alert.once) < 3600
+    if (alert.once && sent.some(known)) continue
+    const notification = new Notification()
+    notification.identifier = alert.id
+    notification.title = alert.title
+    notification.body = alert.body
+    notification.openURL = alert.url
+    if (alert.date) notification.setTriggerDate(new Date(alert.date * 1000))
+    await notification.schedule()
+    if (alert.once) sent.push({ id: alert.id, at: alert.once })
+  }
+  files.writeString(path, JSON.stringify(sent.slice(-50)))
+}
+
 function nextRefresh(data) {
   const usual = now.getTime() + 10 * 60000
   const resets = ["claude", "openai"]
@@ -224,6 +318,13 @@ function buildWidget(data, family, parameter) {
 }
 
 const data = await loadData()
+if (data) {
+  try {
+    await updateAlerts(data)
+  } catch (error) {
+    console.error(`Headroom alerts: ${error}`) // The widget matters more than its alerts.
+  }
+}
 const widget = buildWidget(data, config.widgetFamily || "medium", args.widgetParameter)
 if (config.runsInWidget || config.runsInAccessoryWidget) {
   Script.setWidget(widget)

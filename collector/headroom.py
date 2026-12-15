@@ -24,11 +24,14 @@ import threading
 import time
 from pathlib import Path
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 LABEL = "uk.co.nomad-developer.headroom"
 POLL_SECONDS = 300
 CODEX_TIMEOUT = 30
 SESSION_MAX_MINUTES = 24 * 60
+WINDOW_MINUTES = {"session": 5 * 60, "week": 7 * 24 * 60}
+PACE_MIN_SECONDS = {"session": 30 * 60, "week": 12 * 3600}
+PACE_MIN_PERCENT = 5
 
 HOME = Path.home()
 DATA = Path(os.environ.get("HEADROOM_HOME", HOME / "Library/Application Support/Headroom"))
@@ -92,6 +95,36 @@ def publish(state):
     return True
 
 
+# Pace ------------------------------------------------------------------
+
+def with_pace(state, provider, name, window, now, minutes=None):
+    """Return the window with the time it runs out, when that is before its reset.
+
+    The pace is the average since the window started, or since usage last dropped
+    because a limit reset was used. Too little time or usage gives no estimate.
+    """
+    stored = state.setdefault("pace", {}).setdefault(provider, {})
+    reset, used = window.get("resetsAt"), window["usedPercent"]
+    if not reset or reset <= now:
+        stored.pop(name, None)
+        return dict(window, runsOutAt=None)
+
+    base = stored.get(name)
+    if not base or abs(base["resetsAt"] - reset) > 3600:
+        start = reset - (minutes or WINDOW_MINUTES[name]) * 60
+        base = {"at": start, "used": 0}
+    elif used < base["last"] - 1:
+        base = {"at": now, "used": used}
+    stored[name] = dict(base, resetsAt=reset, last=used)
+
+    elapsed, spent = now - base["at"], used - base["used"]
+    runs_out = None
+    if elapsed >= PACE_MIN_SECONDS[name] and spent >= PACE_MIN_PERCENT and used < 100:
+        estimate = int(now + (100 - used) * elapsed / spent)
+        runs_out = estimate if estimate < reset else None
+    return dict(window, runsOutAt=runs_out)
+
+
 # Claude ----------------------------------------------------------------
 
 def claude_window(raw):
@@ -127,7 +160,8 @@ def apply_claude(state, payload, now):
         del seen[old]
 
     claude = state.get("claude") or {}
-    claude.update(changed)
+    for name, window in changed.items():
+        claude[name] = with_pace(state, "claude", name, window, now)
     claude["updatedAt"] = now
     state["claude"] = claude
     return True
@@ -251,7 +285,7 @@ def read_codex_limits(binary, timeout=CODEX_TIMEOUT):
             process.kill()
 
 
-def parse_codex(result, now):
+def parse_codex(result, now, state=None):
     """Windows are recognised by length, because some plans have only one."""
     by_id = result.get("rateLimitsByLimitId") or {}
     snapshot = by_id.get("codex") or result.get("rateLimits") or {}
@@ -267,7 +301,9 @@ def parse_codex(result, now):
         # An unused window has not started: its reset time moves along with the clock.
         if reset and minutes and window["usedPercent"] == 0 and reset >= now + minutes * 60 - 120:
             reset = None
-        openai[name] = {"usedPercent": window["usedPercent"], "resetsAt": reset}
+        openai[name] = with_pace(
+            {} if state is None else state, "openai", name,
+            {"usedPercent": window["usedPercent"], "resetsAt": reset}, now, minutes)
 
     summary = result.get("rateLimitResetCredits")
     if summary:
@@ -289,14 +325,14 @@ def command_poll(_args):
             binary = find_codex()
         if not binary:
             raise RuntimeError("Codex is not installed")
-        openai = parse_codex(read_codex_limits(binary), now)
+        limits = read_codex_limits(binary)
     except Exception as problem:
         error = str(problem)
     with locked_state() as state:
         if error:  # Keep the last good numbers together with their age.
             state["openai"] = dict(state.get("openai") or {}, error=error)
         else:
-            state["openai"] = openai
+            state["openai"] = parse_codex(limits, now, state)
         published = publish(state)
     if error:
         print("%s OpenAI: %s" % (time.strftime("%Y-%m-%d %H:%M"), error), file=sys.stderr)
@@ -408,6 +444,10 @@ def command_show(_args):
             if reset:
                 print("  %s resets %s" % (window, time.strftime("%A %d %B at %H:%M",
                                                                  time.localtime(reset))))
+            runs_out = (provider.get(window) or {}).get("runsOutAt")
+            if runs_out:
+                print("  %s runs out around %s at this pace" % (
+                    window, time.strftime("%A at %H:%M", time.localtime(runs_out))))
         if provider.get("resets"):
             print("  resets available: %d" % provider["resets"]["count"])
         if provider.get("error"):

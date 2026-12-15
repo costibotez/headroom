@@ -13,7 +13,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/iOS-15.5%2B-1c1c1e?logo=apple&logoColor=white" alt="iOS 15.5 or later" />
   <img src="https://img.shields.io/badge/Python-3.9%2B-3776ab?logo=python&logoColor=white" alt="Python 3.9 or later" />
-  <img src="https://img.shields.io/badge/Version-1.0.2-d97706" alt="Version 1.0.2" />
+  <img src="https://img.shields.io/badge/Version-1.1.0-d97706" alt="Version 1.1.0" />
   <img src="https://img.shields.io/badge/License-GPL--2.0--or--later-0f766e" alt="License GPL-2.0-or-later" />
 </p>
 
@@ -51,6 +51,10 @@ Both services limit usage twice: once for the current session and once for the w
 - A bar that turns amber below 50% and red below 20%
 - The time of the last reading, so you always know how fresh a number is
 
+### 🏃 Whether it will last
+- When your average pace uses up a window before it resets, the widget says so: *Empty Thursday, resets Friday*
+- The pace is measured from the start of the window, or from the moment you used a reset. An estimate needs at least 5% used, after 30 minutes of a session or 12 hours of a week
+
 ### ⏰ When it resets
 - The exact reset time in your own time zone, such as *today at 23:40* or *Friday at 09:00*
 - Once a reset time has passed, the window shows as full until a newer reading arrives
@@ -58,6 +62,12 @@ Both services limit usage twice: once for the current session and once for the w
 ### 🎟️ Resets available
 - **OpenAI:** the number of saved resets, read automatically
 - **Claude:** the number you record yourself, because Claude only shows it on its [usage page](https://claude.ai/settings/usage)
+- The date the first one expires, when it is known
+
+### 🔔 Alerts on your iPhone
+- A session or weekly limit drops **below 20%**
+- A limit that was below 20% is **full again**
+- A saved reset **expires within a day**
 
 ### 🔒 Private by design
 - **No server and no account.** Your Mac writes one small file to your own iCloud Drive
@@ -78,6 +88,7 @@ You need a Mac, an iPhone on the same iCloud account, [Claude Code](https://code
 3. Open Claude Code in a terminal and send any message. This delivers the first Claude numbers.
 4. On your iPhone, hold the Home Screen, choose **Edit**, then **Add Widget**, then **Scriptable** and pick the medium size.
 5. Hold the new widget, choose **Edit Widget** and set **Script** to **Headroom**.
+6. Open **Headroom** once inside Scriptable. Allow notifications if iOS asks.
 
 The small size shows one service. Set **Parameter** to `claude` or `openai`. A rectangular Lock Screen size is available too.
 
@@ -109,7 +120,9 @@ The installer keeps your existing Claude Code status line. Headroom reads the nu
 - **Percentages, not tokens.** Neither service reports a remaining token count for subscriptions, so Headroom does not invent one.
 - **Claude needs a terminal session.** Usage from the Claude apps counts towards the same limits, but Headroom only sees it after the next response in Claude Code in a terminal.
 - **OpenAI means Codex.** The numbers are the Codex limits of your ChatGPT plan, not regular ChatGPT message limits.
-- **iOS decides when widgets refresh.** Headroom asks for a refresh every 10 minutes, but iOS can take longer.
+- **iOS decides when widgets refresh.** Headroom asks for a refresh every 10 minutes, but iOS can take longer. Low limit alerts are sent during a refresh, so they can be late too.
+- **The Mac can sleep.** The widget keeps the last reading. Refill and expiry alerts already scheduled on the iPhone still arrive.
+- **Pace is an average.** It does not know that you stop working at night or at the weekend.
 
 ## Commands
 
